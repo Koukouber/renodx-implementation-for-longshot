@@ -150,10 +150,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $addon = Get-ChildItem -Recurse -Filter "*longshot*.addon*" | Where-Object { $_.DirectoryName -notmatch '\\dist$' } | Select-Object -First 1
-          if (-not $addon) { throw "Addon file not found after build." }
-          Write-Host "Found addon: $($addon.FullName)"
+          $addon = Get-ChildItem -Recurse -File -Filter "*longshot*.addon*" |
+            Where-Object { $_.Extension -in ".addon64",".addon32" -and $_.DirectoryName -notmatch '\\dist$' } |
+            Sort-Object Length -Descending |
+            Select-Object -First 1
+          if (-not $addon) { throw "Compiled .addon64/.addon32 binary not found after build." }
+          Write-Host "Found addon: $($addon.FullName) ($($addon.Length) bytes)"
           Copy-Item $addon.FullName -Destination dist/
+
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
