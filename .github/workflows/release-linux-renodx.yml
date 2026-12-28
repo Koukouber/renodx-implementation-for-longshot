@@ -1,0 +1,143 @@
+name: Build & Release Linux RenoDX Layer
+
+on:
+  push:
+    tags:
+      - "linux-renodx-*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create or update (e.g. linux-renodx-v3)"
+        required: false
+        default: "linux-renodx-latest"
+        type: string
+      publish_release:
+        description: "Publish renodx-zelda-oot-longshot-linux.zip to GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  RENODX_COMMIT: bfdb52d3c75a943690ab8eb9e6716bc2ed509492
+  SLANG_VERSION: "2026.14.1"
+
+jobs:
+  build-linux-renodx:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ binutils file libvulkan-dev glslang-tools spirv-tools zip python3
+
+      - name: Clone pinned upstream RenoDX
+        run: |
+          git init renodx
+          git -C renodx remote add origin https://github.com/clshortfuse/renodx.git
+          git -C renodx fetch --depth 1 origin "$RENODX_COMMIT"
+          git -C renodx checkout --detach FETCH_HEAD
+          ln -sfn DICE.hlsl renodx/src/shaders/tonemap/dice.hlsl
+
+      - name: Overlay Longshot RenoDX sources
+        run: |
+          mkdir -p renodx/src/games/zelda-oot-oz renodx/src/games/zelda-oot-longshot/linux
+          cp -f shared/zelda-oot-oz/* renodx/src/games/zelda-oot-oz/
+          cp -f shared/spirv_match_patch.hpp renodx/src/games/zelda-oot-longshot/
+          cp -f windows/shaders/* renodx/src/games/zelda-oot-longshot/
+          cp -f linux/vk_layer.cpp linux/vk_layer.map linux/VkLayer_renodx_zelda_oot_longshot.json renodx/src/games/zelda-oot-longshot/linux/
+          cp -f linux/shaders/* renodx/src/games/zelda-oot-longshot/linux/
+
+      - name: Download Slang
+        run: |
+          mkdir -p tools/slang
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64.tar.gz" -o tools/slang.tar.gz
+          tar -xzf tools/slang.tar.gz -C tools/slang
+          SLANGC=$(find tools/slang -type f -name slangc | head -n 1)
+          test -n "$SLANGC"
+          chmod +x "$SLANGC"
+          echo "SLANGC=$PWD/$SLANGC" >> "$GITHUB_ENV"
+
+      - name: Build and verify libVkLayer_renodx_zelda_oot_longshot.so
+        run: |
+          python3 linux/build_ci.py \
+            --renodx-root renodx \
+            --build-dir build-out \
+            --slangc "$SLANGC"
+
+      - name: Package renodx-zelda-oot-longshot-linux.zip
+        run: |
+          PKG=pkg/renodx-zelda-oot-longshot-linux
+          mkdir -p "$PKG"
+          cp build-out/libVkLayer_renodx_zelda_oot_longshot.so "$PKG/"
+          cp linux/VkLayer_renodx_zelda_oot_longshot.json "$PKG/"
+          cp linux/renodx-longshot.ini "$PKG/"
+          cp linux/renodx-longshot-ctl.py "$PKG/"
+          cp linux/install.sh "$PKG/"
+          cp linux/uninstall.sh "$PKG/"
+          cp linux/README.md "$PKG/"
+          chmod 0755 "$PKG/libVkLayer_renodx_zelda_oot_longshot.so" "$PKG/renodx-longshot-ctl.py" "$PKG/install.sh" "$PKG/uninstall.sh"
+          (cd pkg && zip -r9 ../build-out/renodx-zelda-oot-longshot-linux.zip renodx-zelda-oot-longshot-linux)
+          SHA=$(sha256sum build-out/renodx-zelda-oot-longshot-linux.zip | awk '{print $1}')
+          SO_SHA=$(sha256sum build-out/libVkLayer_renodx_zelda_oot_longshot.so | awk '{print $1}')
+          ZIP_SIZE=$(stat -c '%s' build-out/renodx-zelda-oot-longshot-linux.zip)
+          SO_SIZE=$(stat -c '%s' build-out/libVkLayer_renodx_zelda_oot_longshot.so)
+          {
+            echo "ZIP_SHA256=$SHA"
+            echo "SO_SHA256=$SO_SHA"
+            echo "ZIP_SIZE=$ZIP_SIZE"
+            echo "SO_SIZE=$SO_SIZE"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renodx-zelda-oot-longshot-linux
+          path: build-out/renodx-zelda-oot-longshot-linux.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="${{ inputs.release_tag }}"
+            TAG="${TAG:-linux-renodx-latest}"
+          fi
+
+          cat > release-notes.md <<EOF
+          Automated GitHub Actions build of the **Linux native Vulkan layer** (RenoDX HDR + real-time Lilium-style HDR Analysis) for **The Legend of Zelda: Ocarina of Time (Longshot)**.
+
+          ### Files
+          - \`renodx-zelda-oot-longshot-linux.zip\` (${ZIP_SIZE} bytes)
+            - SHA-256: \`${ZIP_SHA256}\`
+          - Contains \`libVkLayer_renodx_zelda_oot_longshot.so\` (${SO_SIZE} bytes, SHA-256: \`${SO_SHA256}\`), \`renodx-longshot-ctl.py\`, \`renodx-longshot.ini\`, \`VkLayer_renodx_zelda_oot_longshot.json\`, \`install.sh\`, \`uninstall.sh\`, and \`README.md\`.
+
+          ### Notes
+          - Built purely from open-source shader wrappers + upstream RenoDX (\`${RENODX_COMMIT}\`); **zero game-derived \`.spvasm\` dumps are included**.
+          - Verified ABI: \`GLIBC <= 2.34\`, \`GLIBCXX <= 3.4.29\`, 3 exported symbols only, \`SharedGpuBuffer\` offsets verified.
+          - At runtime, \`shared/spirv_match_patch.hpp\` dynamically matches and patches \`AA Prepare\` and \`Reconstruction\` shaders in memory across Longshot updates.
+
+          ### Usage
+          Extract the zip anywhere, run \`./install.sh\` (no \`sudo\`), then open the live panel / HDR analysis with \`renodx-longshot-ctl ui\`.
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" build-out/renodx-zelda-oot-longshot-linux.zip --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --notes-file release-notes.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" build-out/renodx-zelda-oot-longshot-linux.zip \
+              --title "RenoDX Longshot Linux ($TAG)" \
+              --notes-file release-notes.md \
+              --target "${{ github.sha }}" \
+              --repo "${{ github.repository }}"
+          fi

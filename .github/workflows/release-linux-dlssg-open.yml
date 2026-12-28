@@ -1,0 +1,193 @@
+name: Build & Release Linux dlssg-open
+
+on:
+  push:
+    tags:
+      - "linux-dlssg-open-*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create or update (e.g. linux-dlssg-open-v1)"
+        required: false
+        default: "linux-dlssg-open-latest"
+        type: string
+      publish_release:
+        description: "Publish dlssg-open-longshot-linux.zip to GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-dlssg-open:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc g++ binutils file libvulkan-dev zip python3
+
+      - name: Build libnvidia-ml.so.1 shim and libVkLayer_dlssg_open.so
+        run: |
+          set -euo pipefail
+          mkdir -p build-out/.stub
+
+          # Link-time stub whose SONAME is libdlssg_real_nvml.so (symlinked to driver's real NVML by install.sh)
+          echo 'void dlssg_open_nvml_stub(void) {}' | gcc -shared -fPIC -x c - \
+            -Wl,-soname,libdlssg_real_nvml.so \
+            -o build-out/.stub/libdlssg_real_nvml.so
+
+          gcc -O2 -Wall -Wextra -shared -fPIC -fvisibility=hidden \
+            -DREAL_NVML='"libdlssg_real_nvml.so"' \
+            linux-dlssg-open/nvml_shim.c \
+            -Wl,-soname,libnvidia-ml.so.1 \
+            -Wl,-z,nodelete \
+            -Wl,-rpath,'$ORIGIN' \
+            -Wl,--disable-new-dtags \
+            -Wl,--no-as-needed \
+            build-out/.stub/libdlssg_real_nvml.so \
+            -ldl \
+            -o build-out/libnvidia-ml.so.1
+
+          g++ -std=c++17 -O2 -Wall -Wextra -shared -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
+            linux-dlssg-open/cubin_layer.cpp \
+            -Wl,--version-script=linux-dlssg-open/cubin_layer.map \
+            -Wl,--as-needed \
+            -Wl,-z,defs \
+            -o build-out/libVkLayer_dlssg_open.so
+
+          strip --strip-unneeded build-out/libnvidia-ml.so.1 build-out/libVkLayer_dlssg_open.so
+
+      - name: Verify ABI and exports
+        run: |
+          python3 - <<'PY'
+          import re, subprocess
+          from pathlib import Path
+
+          def parse_ver(prefix, name):
+              if not name.startswith(prefix):
+                  return None
+              try:
+                  return tuple(int(p) for p in name[len(prefix):].split("."))
+              except ValueError:
+                  return None
+
+          def check(path, expected_exports, max_glibc, max_glibcxx=None, require_soname=None, require_needed=None, forbid_needed=()):
+              out = subprocess.check_output(["nm", "-D", "--defined-only", path], text=True)
+              exports = {l.split()[2] for l in out.splitlines() if len(l.split()) >= 3 and l.split()[1] in ("T","D","R","B","W")}
+              print(path, "exports:", sorted(exports))
+              assert exports == expected_exports, f"{path}: unexpected exports {exports}"
+
+              dyn = subprocess.check_output(["readelf", "-d", path], text=True)
+              needed = set(re.findall(r"Shared library: \[([^\]]+)\]", dyn))
+              print(path, "NEEDED:", sorted(needed))
+              if require_needed:
+                  assert require_needed.issubset(needed), f"{path}: missing NEEDED {require_needed - needed}"
+              for bad in forbid_needed:
+                  assert bad not in needed, f"{path}: forbidden NEEDED {bad}"
+              if require_soname:
+                  assert f"Library soname: [{require_soname}]" in dyn, f"{path}: missing SONAME {require_soname}"
+                  assert "RPATH" in dyn and "[$ORIGIN]" in dyn, f"{path}: missing RPATH [$ORIGIN]"
+                  assert "NODELETE" in dyn, f"{path}: missing NODELETE"
+
+              vers = subprocess.check_output(["readelf", "-V", path], text=True)
+              for g in sorted(set(re.findall(r"Name: (GLIBC_[0-9.]+)", vers)), key=lambda s: parse_ver("GLIBC_", s) or ()):
+                  assert parse_ver("GLIBC_", g) <= max_glibc, f"{path}: GLIBC too new: {g}"
+              if max_glibcxx:
+                  for gx in sorted(set(re.findall(r"Name: (GLIBCXX_[0-9.]+)", vers)), key=lambda s: parse_ver("GLIBCXX_", s) or ()):
+                      assert parse_ver("GLIBCXX_", gx) <= max_glibcxx, f"{path}: GLIBCXX too new: {gx}"
+
+          check(
+              "build-out/libnvidia-ml.so.1",
+              {"nvmlDeviceGetArchitecture"},
+              max_glibc=(2, 34),
+              require_soname="libnvidia-ml.so.1",
+              require_needed={"libdlssg_real_nvml.so", "libc.so.6"},
+          )
+          check(
+              "build-out/libVkLayer_dlssg_open.so",
+              {"dlssg_open_negotiate"},
+              max_glibc=(2, 34),
+              max_glibcxx=(3, 4, 29),
+              forbid_needed=("libvulkan.so.1",),
+          )
+          print("ALL dlssg-open ABI CHECKS PASSED!")
+          PY
+
+      - name: Package dlssg-open-longshot-linux.zip
+        run: |
+          PKG=pkg/dlssg-open-longshot-linux
+          mkdir -p "$PKG"
+          cp build-out/libnvidia-ml.so.1 "$PKG/"
+          cp build-out/libVkLayer_dlssg_open.so "$PKG/"
+          cp linux-dlssg-open/VkLayer_dlssg_open.json "$PKG/"
+          cp linux-dlssg-open/dlssg-open-longshot "$PKG/"
+          cp linux-dlssg-open/dlssg-open-check "$PKG/"
+          cp linux-dlssg-open/install.sh "$PKG/"
+          cp linux-dlssg-open/uninstall.sh "$PKG/"
+          cp linux-dlssg-open/README.md "$PKG/"
+          cp linux-dlssg-open/LICENSE "$PKG/"
+          chmod 0755 "$PKG/libnvidia-ml.so.1" "$PKG/libVkLayer_dlssg_open.so" \
+            "$PKG/dlssg-open-longshot" "$PKG/dlssg-open-check" "$PKG/install.sh" "$PKG/uninstall.sh"
+          (cd pkg && zip -r9 ../build-out/dlssg-open-longshot-linux.zip dlssg-open-longshot-linux)
+          SHA=$(sha256sum build-out/dlssg-open-longshot-linux.zip | awk '{print $1}')
+          ZIP_SIZE=$(stat -c '%s' build-out/dlssg-open-longshot-linux.zip)
+          UPSTREAM=$(cat linux-dlssg-open/UPSTREAM_COMMIT.txt | tr -d '[:space:]')
+          {
+            echo "ZIP_SHA256=$SHA"
+            echo "ZIP_SIZE=$ZIP_SIZE"
+            echo "UPSTREAM=$UPSTREAM"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dlssg-open-longshot-linux
+          path: build-out/dlssg-open-longshot-linux.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="${{ inputs.release_tag }}"
+            TAG="${TAG:-linux-dlssg-open-latest}"
+          fi
+
+          cat > release-notes.md <<EOF
+          Automated GitHub Actions build of the **Linux \`dlssg-open\` adaptation** (experimental DLSS Frame Generation 2× for RTX 30-series GPUs) for **Longshot**.
+
+          ### Files
+          - \`dlssg-open-longshot-linux.zip\` (${ZIP_SIZE} bytes)
+            - SHA-256: \`${ZIP_SHA256}\`
+          - Contains \`libnvidia-ml.so.1\` shim, \`libVkLayer_dlssg_open.so\`, \`VkLayer_dlssg_open.json\`, \`dlssg-open-longshot\`, \`dlssg-open-check\`, \`install.sh\`, \`uninstall.sh\`, \`README.md\`, and MIT \`LICENSE\`.
+
+          ### Notes
+          - Based on MIT-licensed \`dniminenn/dlssg-open\` (\`${UPSTREAM}\`).
+          - **No proprietary NVIDIA files are included**; Longshot's DLSS module downloads the NGX runtime itself.
+          - Verified ABI: \`GLIBC <= 2.34\`, \`GLIBCXX <= 3.4.29\`, single export per library.
+
+          ### Usage
+          Extract anywhere, run \`./install.sh\` (no \`sudo\`), then launch Longshot with \`~/.local/bin/dlssg-open-longshot --log <path-to-Longshot>\`.
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" build-out/dlssg-open-longshot-linux.zip --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --notes-file release-notes.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" build-out/dlssg-open-longshot-linux.zip \
+              --title "dlssg-open Longshot Linux ($TAG)" \
+              --notes-file release-notes.md \
+              --target "${{ github.sha }}" \
+              --repo "${{ github.repository }}"
+          fi

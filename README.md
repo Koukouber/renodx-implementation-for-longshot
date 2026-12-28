@@ -61,12 +61,17 @@ The three components are kept strictly separate:
    - Fixed `GLIBC_2.38`/`GLIBC_2.35` symbol dependencies for broad distro compatibility (`GLIBC <= 2.34`).
    - Tested on RTX 3090 with Longshot Linux: NVML architecture spoof (`7 → 8` for `libnvidia-ngx.so` only) and `VK_LAYER_DLSSG_OPEN_cubin` load cleanly alongside RenoDX.
 
-## Automated Windows Builds (GitHub Actions)
+## Automated Builds & Releases (GitHub Actions)
 
-The workflow `.github/workflows/release-windows.yml` compiles `renodx-zelda-oot-longshot.addon64` natively on `windows-latest` using MSVC + Slang + glslang, with **zero game-derived `.spvasm` files**, and publishes both the raw `.addon64` and a `.zip` to GitHub Releases.
+Three separate workflows compile everything cleanly from source (**zero game-derived `.spvasm` dumps, zero proprietary NVIDIA files**) and publish ready-to-use binaries to GitHub Releases:
 
-- Trigger automatically by pushing a tag matching `windows-*` or `v*`.
-- Or trigger manually from **Actions → Build & Release Windows Add-on → Run workflow**.
+| Component | Workflow | Tag trigger | Output |
+|---|---|---|---|
+| **Windows RenoDX** | `.github/workflows/release-windows.yml` | `windows-*` or `v*` | `renodx-zelda-oot-longshot.addon64` + `renodx-zelda-oot-longshot-windows.zip` |
+| **Linux RenoDX** | `.github/workflows/release-linux-renodx.yml` | `linux-renodx-*` | `renodx-zelda-oot-longshot-linux.zip` |
+| **Linux `dlssg-open`** | `.github/workflows/release-linux-dlssg-open.yml` | `linux-dlssg-open-*` | `dlssg-open-longshot-linux.zip` |
+
+Each workflow can also be triggered manually from **Actions → Run workflow**.
 
 ## Notes on Omitted Files
 
