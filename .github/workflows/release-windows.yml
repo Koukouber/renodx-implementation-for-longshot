@@ -57,6 +57,7 @@ jobs:
             external/json `
             external/frozen `
             external/gtl
+          git -C renodx/external/reshade submodule update --init --depth 1 deps/imgui
 
       - name: Overlay Longshot RenoDX sources
         shell: pwsh
@@ -105,6 +106,7 @@ jobs:
             --build-dir build-out `
             --slangc "$env:SLANGC" `
             --glslang "$env:GLSLANG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $addon = "build-out/renodx-zelda-oot-longshot.addon64"
           $zip = "build-out/renodx-zelda-oot-longshot-windows.zip"
