@@ -12,12 +12,13 @@ The three components are kept strictly separate:
 .
 ├── shared/                  # Shared C++/header code & base RenoDX shader definitions
 │   ├── spirv_match_patch.hpp  # Structural SPIR-V matcher & runtime in-memory patcher
-│   └── zelda-oot-oz/          # Base RenoDX HDR shader logic & shared.h
+│   └── zelda-oot-oz/          # Base RenoDX HDR shader logic & RENODX_ZELDA_LONGSHOT overrides
 ├── windows/                 # Windows ReShade add-on (renodx-zelda-oot-longshot.addon64)
 │   ├── addon.cpp              # ReShade add-on (Vulkan hooks, BDA settings buffer, UI, 1-click dump)
 │   ├── metadata.json
 │   ├── patch_spirv.py         # Offline SPIR-V patcher helper
-│   ├── build_longshot_win64.py # Linux → Win64 cross-compile script (clang-cl / lld-link / slangc)
+│   ├── build_ci.py            # Portable build script (14 pure-source shaders, no .spvasm needed)
+│   ├── build_longshot_win64.py # Legacy Linux → Win64 cross-compile script (clang-cl / lld-link / slangc)
 │   ├── shaders/               # Slang / GLSL shader wrappers
 │   └── README.md
 ├── linux/                   # Linux native Vulkan implicit layer (libVkLayer_renodx_zelda_oot_longshot.so)
@@ -59,6 +60,13 @@ The three components are kept strictly separate:
    - Built from MIT-licensed `dniminenn/dlssg-open` (`native/`, see `linux-dlssg-open/UPSTREAM_COMMIT.txt`).
    - Fixed `GLIBC_2.38`/`GLIBC_2.35` symbol dependencies for broad distro compatibility (`GLIBC <= 2.34`).
    - Tested on RTX 3090 with Longshot Linux: NVML architecture spoof (`7 → 8` for `libnvidia-ngx.so` only) and `VK_LAYER_DLSSG_OPEN_cubin` load cleanly alongside RenoDX.
+
+## Automated Windows Builds (GitHub Actions)
+
+The workflow `.github/workflows/release-windows.yml` compiles `renodx-zelda-oot-longshot.addon64` natively on `windows-latest` using MSVC + Slang + glslang, with **zero game-derived `.spvasm` files**, and publishes both the raw `.addon64` and a `.zip` to GitHub Releases.
+
+- Trigger automatically by pushing a tag matching `windows-*` or `v*`.
+- Or trigger manually from **Actions → Build & Release Windows Add-on → Run workflow**.
 
 ## Notes on Omitted Files
 

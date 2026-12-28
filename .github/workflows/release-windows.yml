@@ -1,0 +1,170 @@
+name: Build & Release Windows Add-on
+
+on:
+  push:
+    tags:
+      - "windows-*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create or update (e.g. windows-v2)"
+        required: false
+        default: "windows-latest"
+        type: string
+      publish_release:
+        description: "Publish compiled .addon64 to GitHub Releases"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  RENODX_COMMIT: bfdb52d3c75a943690ab8eb9e6716bc2ed509492
+  SLANG_VERSION: "2026.14.1"
+  GLSLANG_VERSION: "16.7.0"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Clone pinned upstream RenoDX and required submodules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git init renodx
+          git -C renodx remote add origin https://github.com/clshortfuse/renodx.git
+          git -C renodx fetch --depth 1 origin $env:RENODX_COMMIT
+          git -C renodx checkout --detach FETCH_HEAD
+          git -C renodx submodule update --init --depth 1 `
+            external/reshade `
+            external/minhook `
+            external/json `
+            external/frozen `
+            external/gtl
+
+      - name: Overlay Longshot RenoDX sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $oz = "renodx/src/games/zelda-oot-oz"
+          $ls = "renodx/src/games/zelda-oot-longshot"
+          New-Item -ItemType Directory -Force -Path $oz, $ls | Out-Null
+          Copy-Item -Force "shared/zelda-oot-oz/*" $oz
+          Copy-Item -Force "shared/spirv_match_patch.hpp" $ls
+          Copy-Item -Force "windows/addon.cpp" $ls
+          Copy-Item -Force "windows/shaders/*" $ls
+
+      - name: Download Slang and glslang
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path tools/slang, tools/glslang | Out-Null
+
+          $slangZip = "tools/slang.zip"
+          Invoke-WebRequest -Uri "https://github.com/shader-slang/slang/releases/download/v$env:SLANG_VERSION/slang-$env:SLANG_VERSION-windows-x86_64.zip" -OutFile $slangZip
+          Expand-Archive -Force -Path $slangZip -DestinationPath tools/slang
+
+          $glslangZip = "tools/glslang.zip"
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/$env:GLSLANG_VERSION/glslang-$env:GLSLANG_VERSION-windows-x86_64-release.zip" -OutFile $glslangZip
+          Expand-Archive -Force -Path $glslangZip -DestinationPath tools/glslang
+
+          $slangc = (Get-ChildItem -Path tools/slang -Recurse -Filter "slangc.exe" | Select-Object -First 1).FullName
+          $glslang = (Get-ChildItem -Path tools/glslang -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1).FullName
+          if (-not $glslang) {
+            $glslang = (Get-ChildItem -Path tools/glslang -Recurse -Filter "glslang.exe" | Select-Object -First 1).FullName
+          }
+          if (-not $slangc) { throw "slangc.exe not found in archive" }
+          if (-not $glslang) { throw "glslangValidator.exe / glslang.exe not found in archive" }
+          "SLANGC=$slangc" >> $env:GITHUB_ENV
+          "GLSLANG=$glslang" >> $env:GITHUB_ENV
+          Write-Host "Using slangc:  $slangc"
+          Write-Host "Using glslang: $glslang"
+
+      - name: Build renodx-zelda-oot-longshot.addon64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python windows/build_ci.py `
+            --renodx-root renodx `
+            --build-dir build-out `
+            --slangc "$env:SLANGC" `
+            --glslang "$env:GLSLANG"
+
+          $addon = "build-out/renodx-zelda-oot-longshot.addon64"
+          $zip = "build-out/renodx-zelda-oot-longshot-windows.zip"
+          Compress-Archive -Force -Path $addon -DestinationPath $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $addon).Hash.ToLower()
+          $size = (Get-Item $addon).Length
+          "ADDON_SHA256=$hash" >> $env:GITHUB_ENV
+          "ADDON_SIZE=$size" >> $env:GITHUB_ENV
+          Write-Host "Built $addon ($size bytes), SHA-256: $hash"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renodx-zelda-oot-longshot-windows
+          path: |
+            build-out/renodx-zelda-oot-longshot.addon64
+            build-out/renodx-zelda-oot-longshot-windows.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "${{ inputs.release_tag }}"
+            if (-not $tag) { $tag = "windows-latest" }
+          }
+
+          $notes = @"
+          Automated GitHub Actions build of the Windows ReShade add-on for **The Legend of Zelda: Ocarina of Time (Longshot)**.
+
+          ### Files
+          - ``renodx-zelda-oot-longshot.addon64`` ($env:ADDON_SIZE bytes)
+            - SHA-256: ``$env:ADDON_SHA256``
+          - ``renodx-zelda-oot-longshot-windows.zip`` (same file zipped)
+
+          ### Notes
+          - Built purely from open-source shader wrappers + upstream RenoDX (``$env:RENODX_COMMIT``); **zero game-derived ``.spvasm`` dumps are included**.
+          - At runtime, ``shared/spirv_match_patch.hpp`` dynamically matches and patches ``AA Prepare`` and ``Reconstruction`` shaders in memory across Longshot updates.
+
+          ### Usage
+          Place ``renodx-zelda-oot-longshot.addon64`` in your Longshot folder alongside ReShade (with Vulkan add-on support enabled), and set Longshot's HDR mode to **Native** with tone mapper **PsychoV35**.
+          "@
+
+          $notesFile = "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding UTF8
+
+          $exists = gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag build-out/renodx-zelda-oot-longshot.addon64 build-out/renodx-zelda-oot-longshot-windows.zip --clobber --repo "${{ github.repository }}"
+            gh release edit $tag --notes-file $notesFile --repo "${{ github.repository }}"
+          } else {
+            gh release create $tag build-out/renodx-zelda-oot-longshot.addon64 build-out/renodx-zelda-oot-longshot-windows.zip `
+              --title "RenoDX Longshot Windows ($tag)" `
+              --notes-file $notesFile `
+              --target "${{ github.sha }}" `
+              --repo "${{ github.repository }}"
+          }
