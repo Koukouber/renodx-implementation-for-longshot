@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -39,7 +42,19 @@ jobs:
 
       - name: Configure CMake (x64)
         working-directory: renodx
-        run: cmake --preset vs-x64
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsVersion = & $vswhere -latest -products * -property installationVersion
+          $major = ($vsVersion -split '\.')[0]
+          $generator = switch ($major) {
+            "18" { "Visual Studio 18 2026" }
+            "17" { "Visual Studio 17 2022" }
+            default { throw "Unsupported Visual Studio version: $vsVersion" }
+          }
+          Write-Host "Using CMake generator: $generator"
+          (Get-Content CMakePresets.json -Raw) -replace 'Visual Studio 17 2022', $generator | Set-Content CMakePresets.json
+          cmake --preset vs-x64
 
       - name: Build Longshot target only
         working-directory: renodx
@@ -54,8 +69,18 @@ jobs:
           if (-not $addon) { throw "Addon file not found after build." }
           Copy-Item $addon.FullName -Destination dist/
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: renodx-longshot
-          path: renodx/dist/
+          tag_name: latest
+          name: Latest Build
+          body: |
+            Automated RenoDX HDR addon build for Longshot.
+
+            **Installation:**
+            1. Install ReShade (with full add-on support).
+            2. Drop `renodx-longshot.addon64` into the game's executable folder.
+
+            *Built from commit `${{ github.sha }}`*
+          files: renodx/dist/*
+          make_latest: true
