@@ -51,7 +51,7 @@ jobs:
           # Locate zelda-oot-oz dependency in either mod repo or upstream RenoDX
           $depFile = Get-ChildItem -Path "mod","renodx/src/games" -Recurse -Filter "scene_mapping_hdr_0xED732BB7.frag.slang" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $depFile) {
-            throw "Missing dependency: 'scene_mapping_hdr_0xED732BB7.frag.slang' (zelda-oot-oz) was not found in your repo or in clshortfuse/renodx. Add the zelda-oot-oz shader files to your repository."
+            throw "Missing dependency: 'scene_mapping_hdr_0xED732BB7.frag.slang' (zelda-oot-oz) was not found in your repo or in clshortfuse/renodx."
           }
 
           $depDir = $depFile.Directory.FullName
@@ -65,7 +65,7 @@ jobs:
           Write-Host "Using zelda-oot-oz shaders from: $depDir"
 
           # Fix relative #include "../zelda-oot-oz/..." paths automatically
-          Get-ChildItem -Path "renodx/src/games/longshot" -Recurse -Include "*.slang","*.hlsl" | ForEach-Object {
+          Get-ChildItem -Path "renodx/src/games/longshot" -Recurse -File | Where-Object { $_.Extension -in ".slang",".hlsl" } | ForEach-Object {
             $content = Get-Content $_.FullName -Raw
             if ($content -match '\.\./zelda-oot-oz/') {
               $relPath = [System.IO.Path]::GetRelativePath($_.Directory.FullName, $depDir).Replace('\', '/')
@@ -73,6 +73,39 @@ jobs:
               Set-Content -Path $_.FullName -Value $updated -NoNewline
               Write-Host "Updated include path in $($_.Name) -> $relPath/"
             }
+          }
+
+          # Copy missing local headers (e.g. spirv_match_patch.hpp) from mod or upstream RenoDX
+          $searchDirs = @("mod")
+          if (Test-Path "renodx/src/games/zelda-oot-oz") { $searchDirs += "renodx/src/games/zelda-oot-oz" }
+          $searchDirs += "renodx/src/games"
+
+          for ($pass = 0; $pass -lt 5; $pass++) {
+            $copiedAny = $false
+            $srcFiles = Get-ChildItem -Path "renodx/src/games/longshot" -File | Where-Object { $_.Extension -in ".cpp",".h",".hpp" }
+            foreach ($file in $srcFiles) {
+              $content = Get-Content $file.FullName -Raw
+              $matches = [regex]::Matches($content, '#include\s+"(?:\./)?([^"/\\]+\.(?:h|hpp))"')
+              foreach ($m in $matches) {
+                $header = $m.Groups[1].Value
+                $destPath = Join-Path "renodx/src/games/longshot" $header
+                if (-not (Test-Path $destPath)) {
+                  $found = $null
+                  foreach ($dir in $searchDirs) {
+                    $found = Get-ChildItem -Path $dir -Recurse -Filter $header -File -ErrorAction SilentlyContinue |
+                      Where-Object { $_.FullName -notmatch '[\\/]longshot[\\/]' } |
+                      Select-Object -First 1
+                    if ($found) { break }
+                  }
+                  if ($found) {
+                    Copy-Item -Path $found.FullName -Destination $destPath -Force
+                    Write-Host "Copied missing header '$header' from $($found.FullName)"
+                    $copiedAny = $true
+                  }
+                }
+              }
+            }
+            if (-not $copiedAny) { break }
           }
 
       - name: Install shader compilers
