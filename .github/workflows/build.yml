@@ -1,0 +1,61 @@
+name: Build RenoDX Longshot
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout mod files
+        uses: actions/checkout@v4
+        with:
+          path: mod
+
+      - name: Checkout RenoDX and submodules
+        uses: actions/checkout@v4
+        with:
+          repository: clshortfuse/renodx
+          submodules: recursive
+          path: renodx
+
+      - name: Copy mod into RenoDX
+        shell: pwsh
+        run: |
+          if (Test-Path "mod/src/games") {
+            Copy-Item -Path "mod/src/games/*" -Destination "renodx/src/games/" -Recurse -Force
+          } else {
+            New-Item -ItemType Directory -Force -Path "renodx/src/games/longshot" | Out-Null
+            Get-ChildItem -Path "mod" | Copy-Item -Destination "renodx/src/games/longshot/" -Recurse -Force
+          }
+
+      - name: Install shader compilers
+        working-directory: renodx
+        shell: pwsh
+        run: .\scripts\setup-dev-env.ps1 -Update
+
+      - name: Configure CMake (x64)
+        working-directory: renodx
+        run: cmake --preset vs-x64
+
+      - name: Build Longshot target only
+        working-directory: renodx
+        run: cmake --build --preset vs-x64-release --target longshot
+
+      - name: Collect .addon64 file
+        working-directory: renodx
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $addon = Get-ChildItem -Recurse -Path build* -Filter "renodx-longshot.addon*" | Select-Object -First 1
+          if (-not $addon) { throw "Addon file not found after build." }
+          Copy-Item $addon.FullName -Destination dist/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renodx-longshot
+          path: renodx/dist/
