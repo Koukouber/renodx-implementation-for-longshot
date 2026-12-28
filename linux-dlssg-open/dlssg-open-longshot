@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+INSTALL_DIR="$DATA_HOME/dlssg-open-longshot"
+
+usage() {
+  cat <<'EOF'
+Usage :
+  dlssg-open-longshot [--log] --auto
+  dlssg-open-longshot [--log] <commande> [arguments...]
+
+Exemples :
+  dlssg-open-longshot ~/.local/share/longshot/versions/<version>/Longshot
+  LONGSHOT_RENODX=1 dlssg-open-longshot --auto
+  dlssg-open-longshot --log ~/.local/share/longshot/versions/<version>/Longshot
+
+Options :
+  --log    Active les journaux dlssg-open sur stderr (DLSSG_OPEN_LOG=1)
+  --auto   Lance automatiquement la derniere version installee dans
+           ~/.local/share/longshot/versions/*/Longshot
+  -h, --help  Affiche cette aide
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --log)
+      export DLSSG_OPEN_LOG=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --auto)
+      shift
+      break
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+for req in "$INSTALL_DIR/libnvidia-ml.so.1" "$INSTALL_DIR/libVkLayer_dlssg_open.so" "$INSTALL_DIR/libdlssg_real_nvml.so"; do
+  if [ ! -e "$req" ]; then
+    echo "dlssg-open-longshot : fichier manquant : $req" >&2
+    echo "Relancez ./install.sh depuis le dossier dlssg-open-longshot-linux." >&2
+    exit 1
+  fi
+done
+
+if [ $# -eq 0 ]; then
+  BEST=""
+  BEST_MTIME=0
+  LONGSHOT_VERSIONS_DIR="$DATA_HOME/longshot/versions"
+  if [ -d "$LONGSHOT_VERSIONS_DIR" ]; then
+    for cand in "$LONGSHOT_VERSIONS_DIR"/*/Longshot; do
+      if [ -x "$cand" ] && [ -f "$cand" ]; then
+        MT=$(stat -c '%Y' "$cand" 2>/dev/null || echo 0)
+        if [ "$MT" -ge "$BEST_MTIME" ]; then
+          BEST_MTIME="$MT"
+          BEST="$cand"
+        fi
+      fi
+    done
+  fi
+  if [ -z "$BEST" ]; then
+    echo "dlssg-open-longshot : aucun binaire Longshot trouve dans $LONGSHOT_VERSIONS_DIR/*/Longshot" >&2
+    echo "" >&2
+    usage >&2
+    exit 1
+  fi
+  echo "dlssg-open-longshot : lancement auto de $BEST" >&2
+  set -- "$BEST"
+fi
+
+export LD_LIBRARY_PATH="$INSTALL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export DLSSG_OPEN_ENABLE=1
+export DLSSG_OPEN_GPU_ARCH="${DLSSG_OPEN_GPU_ARCH:-AD100}"
+export DLSSG_OPEN_RETARGET_SM="${DLSSG_OPEN_RETARGET_SM:-86}"
+
+exec "$@"

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+INSTALL_DIR="$DATA_HOME/dlssg-open-longshot"
+LAYER_JSON="$DATA_HOME/vulkan/implicit_layer.d/VkLayer_dlssg_open.json"
+
+OK=1
+
+is_elf64() {
+  local f="$1"
+  [ -r "$f" ] || return 1
+  local magic
+  magic=$(od -An -tx1 -N5 "$f" 2>/dev/null | tr -d ' \n')
+  [ "$magic" = "7f454c4602" ]
+}
+
+is_ascii() {
+  local s="$1"
+  printf '%s' "$s" | LC_ALL=C grep -qE '^[[:print:]]*$'
+}
+
+echo "=== Verification dlssg-open-longshot ==="
+echo "Dossier d'installation : $INSTALL_DIR"
+
+if [ -L "$INSTALL_DIR/libdlssg_real_nvml.so" ] && [ -e "$INSTALL_DIR/libdlssg_real_nvml.so" ]; then
+  REAL_TARGET=$(readlink -f "$INSTALL_DIR/libdlssg_real_nvml.so")
+  if is_elf64 "$REAL_TARGET"; then
+    echo "  [OK] Vraie libnvidia-ml.so.1 : $REAL_TARGET (ELF 64-bit)"
+  else
+    echo "  [ERREUR] Cible libdlssg_real_nvml.so invalide (pas ELF 64-bit) : $REAL_TARGET"
+    OK=0
+  fi
+else
+  echo "  [ERREUR] Lien libdlssg_real_nvml.so manquant ou casse dans $INSTALL_DIR"
+  OK=0
+fi
+
+for so in "$INSTALL_DIR/libnvidia-ml.so.1" "$INSTALL_DIR/libVkLayer_dlssg_open.so"; do
+  if [ ! -f "$so" ]; then
+    echo "  [ERREUR] Fichier manquant : $so"
+    OK=0
+    continue
+  fi
+  if command -v ldd >/dev/null 2>&1; then
+    LDD_OUT=$(LD_LIBRARY_PATH="$INSTALL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$so" 2>&1 || true)
+    if printf '%s\n' "$LDD_OUT" | grep -q 'not found'; then
+      echo "  [ERREUR] Dependances manquantes pour $(basename "$so") :"
+      printf '%s\n' "$LDD_OUT" | grep 'not found' | sed 's/^/    /'
+      OK=0
+    else
+      echo "  [OK] Dependances resolues : $(basename "$so")"
+    fi
+  fi
+done
+
+if [ -f "$LAYER_JSON" ]; then
+  echo "  [OK] Manifeste present : $LAYER_JSON"
+else
+  echo "  [ERREUR] Manifeste manquant : $LAYER_JSON"
+  OK=0
+fi
+
+if command -v nvidia-smi >/dev/null 2>&1; then
+  GPU_INFO=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null || true)
+  if [ -n "$GPU_INFO" ]; then
+    echo "  [INFO] GPU / pilote NVIDIA :"
+    printf '%s\n' "$GPU_INFO" | sed 's/^/    /'
+  fi
+else
+  echo "  [INFO] nvidia-smi absent (normal si aucun pilote NVIDIA n'est actif)"
+fi
+
+if command -v vulkaninfo >/dev/null 2>&1; then
+  VK_SUM=$(DLSSG_OPEN_ENABLE=1 LONGSHOT_RENODX=1 vulkaninfo --summary 2>/dev/null || true)
+  if printf '%s\n' "$VK_SUM" | grep -q 'VK_LAYER_DLSSG_OPEN_cubin'; then
+    echo "  [OK] Vulkan detecte VK_LAYER_DLSSG_OPEN_cubin"
+  else
+    echo "  [ATTENTION] VK_LAYER_DLSSG_OPEN_cubin non detecte par vulkaninfo"
+    OK=0
+  fi
+  if printf '%s\n' "$VK_SUM" | grep -q 'VK_LAYER_RENODX_zelda_oot_longshot'; then
+    echo "  [OK] Coexistence : VK_LAYER_RENODX_zelda_oot_longshot egalement detecte"
+  else
+    echo "  [INFO] Couche RenoDX HDR Linux non installee / non detectee"
+  fi
+else
+  echo "  [INFO] vulkaninfo non installe (test Vulkan ignore)"
+fi
+
+echo ""
+echo "=== Recherche du runtime libnvidia-ngx-dlssg.so ==="
+SEARCH_DIRS=()
+if [ $# -gt 0 ]; then
+  for d in "$@"; do
+    [ -d "$d" ] && SEARCH_DIRS+=("$d")
+  done
+fi
+[ -d "$DATA_HOME/longshot" ] && SEARCH_DIRS+=("$DATA_HOME/longshot")
+
+FOUND_ANY=0
+if [ ${#SEARCH_DIRS[@]} -gt 0 ]; then
+  while IFS= read -r -d '' rt; do
+    FOUND_ANY=1
+    REAL_RT=$(readlink -f "$rt" 2>/dev/null || printf '%s' "$rt")
+    BASE_RT=$(basename "$rt")
+    VER_NOTE="version inconnue (verifiez que c'est 310.x)"
+    if printf '%s' "$BASE_RT" | grep -qE '310\.'; then
+      VER_NOTE="310.x OK"
+    elif printf '%s' "$BASE_RT" | grep -qE '\.so\.[0-9]'; then
+      VER_NOTE="ATTENTION : semble anterieur a 310.x (PTX potentiellement chiffre)"
+    fi
+    if is_ascii "$REAL_RT"; then
+      ASCII_NOTE="chemin ASCII OK"
+    else
+      ASCII_NOTE="ATTENTION : chemin non-ASCII ! Copiez dans ~/.local/share/longshot/ngx/"
+    fi
+    echo "  -> $rt"
+    echo "     ($VER_NOTE | $ASCII_NOTE)"
+  done < <(find "${SEARCH_DIRS[@]}" -maxdepth 8 -name 'libnvidia-ngx-dlssg.so*' -type f -print0 2>/dev/null || true)
+fi
+
+if [ "$FOUND_ANY" -eq 0 ]; then
+  echo "  [INFO] Aucun libnvidia-ngx-dlssg.so* trouve dans : ${SEARCH_DIRS[*]:-(aucun dossier)}"
+  echo "         Activez le module optionnel NVIDIA DLSS lors du build Longshot"
+  echo "         ou passez votre dossier jeu en argument : dlssg-open-check /chemin/du/jeu"
+fi
+
+if [ "$OK" -eq 1 ]; then
+  exit 0
+fi
+exit 1

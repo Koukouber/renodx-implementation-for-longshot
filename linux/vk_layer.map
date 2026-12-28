@@ -1,0 +1,8 @@
+{
+  global:
+    renodx_NegotiateLoaderLayerInterfaceVersion;
+    renodx_GetInstanceProcAddr;
+    renodx_GetDeviceProcAddr;
+  local:
+    *;
+};

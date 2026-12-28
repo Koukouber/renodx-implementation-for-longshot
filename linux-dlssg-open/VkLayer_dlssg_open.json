@@ -1,0 +1,20 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_DLSSG_OPEN_cubin",
+    "type": "GLOBAL",
+    "library_path": "./libVkLayer_dlssg_open.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "dlssg-open: retargets NGX CUDA kernels on vkCreateCuModuleNVX for RTX 30-series GPUs",
+    "functions": {
+      "vkNegotiateLoaderLayerInterfaceVersion": "dlssg_open_negotiate"
+    },
+    "enable_environment": {
+      "DLSSG_OPEN_ENABLE": "1"
+    },
+    "disable_environment": {
+      "DISABLE_DLSSG_OPEN": "1"
+    }
+  }
+}

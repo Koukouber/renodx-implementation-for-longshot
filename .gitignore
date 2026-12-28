@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.o
+*.so
+*.so.*
+*.dll
+*.addon64
+*.spv
+*.spvasm
+build/
+build-*/
+out/
+dist/
+*.zip
+*.log
+.DS_Store

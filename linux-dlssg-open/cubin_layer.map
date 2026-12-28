@@ -1,0 +1,6 @@
+{
+  global:
+    dlssg_open_negotiate;
+  local:
+    *;
+};
