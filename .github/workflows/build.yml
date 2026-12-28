@@ -28,12 +28,18 @@ jobs:
       - name: Copy mod into RenoDX
         shell: pwsh
         run: |
-          if (Test-Path "mod/src/games") {
-            Copy-Item -Path "mod/src/games/*" -Destination "renodx/src/games/" -Recurse -Force
+          $addonCpp = Get-ChildItem -Path "mod" -Recurse -Filter "addon.cpp" | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "renodx/src/games/longshot" | Out-Null
+          if ($addonCpp) {
+            $srcDir = $addonCpp.Directory.FullName
+            Write-Host "Found addon.cpp in: $srcDir"
+            Get-ChildItem -Path $srcDir -Exclude ".git",".github" | Copy-Item -Destination "renodx/src/games/longshot/" -Recurse -Force
           } else {
-            New-Item -ItemType Directory -Force -Path "renodx/src/games/longshot" | Out-Null
-            Get-ChildItem -Path "mod" | Copy-Item -Destination "renodx/src/games/longshot/" -Recurse -Force
+            Write-Host "addon.cpp not found, copying mod root..."
+            Get-ChildItem -Path "mod" -Exclude ".git",".github" | Copy-Item -Destination "renodx/src/games/longshot/" -Recurse -Force
           }
+          Write-Host "Files copied to renodx/src/games/longshot:"
+          Get-ChildItem -Path "renodx/src/games/longshot" -Name
 
       - name: Install shader compilers
         working-directory: renodx
@@ -58,15 +64,26 @@ jobs:
 
       - name: Build Longshot target only
         working-directory: renodx
-        run: cmake --build --preset vs-x64-release --target longshot
+        shell: pwsh
+        run: |
+          $proj = Get-ChildItem -Recurse -Filter "*longshot*.vcxproj" | Select-Object -First 1
+          if (-not $proj) {
+            Write-Host "Available renodx targets:"
+            Get-ChildItem -Recurse -Filter "*renodx*.vcxproj" | Select-Object -First 20 -ExpandProperty BaseName
+            throw "No .vcxproj target found for longshot."
+          }
+          $target = $proj.BaseName
+          Write-Host "Detected CMake target: $target"
+          cmake --build --preset vs-x64-release --target $target
 
       - name: Collect .addon64 file
         working-directory: renodx
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $addon = Get-ChildItem -Recurse -Path build* -Filter "renodx-longshot.addon*" | Select-Object -First 1
+          $addon = Get-ChildItem -Recurse -Filter "*longshot*.addon*" | Where-Object { $_.DirectoryName -notmatch '\\dist$' } | Select-Object -First 1
           if (-not $addon) { throw "Addon file not found after build." }
+          Write-Host "Found addon: $($addon.FullName)"
           Copy-Item $addon.FullName -Destination dist/
 
       - name: Publish to GitHub Releases
